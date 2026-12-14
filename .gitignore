@@ -1,0 +1,11 @@
+# Python byte code, virtual environments, test and tool caches
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+# Local settings with API keys: never committed (.env.example shows the names)
+.env
+# Usage logs can hold report text
+logs/

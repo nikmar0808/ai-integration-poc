@@ -1,0 +1,15 @@
+# Dependabot opens a pull request into develop when a newer GitHub Action exists (Stage 1 adds the Python packages).
+# Minor and patch updates come grouped once a week; major versions are a decision of their own, not an update.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 3
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
