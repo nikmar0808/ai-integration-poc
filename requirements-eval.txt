@@ -1,0 +1,3 @@
+# Only for the advisory answer evaluation (eval/answer_eval.py, CI job answer-eval).
+# Kept apart because DeepEval brings many packages, among them pytest plugins.
+deepeval==4.3.7
