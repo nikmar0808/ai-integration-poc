@@ -33,7 +33,8 @@ $rulesetNames = @('develop-protection', 'main-protection')
 # The required checks: one line per CI job, exactly as GitHub names its check run. A matrix job is named by its
 # name: line with the matrix value filled in, for example 'image-scan (eai-java-gateway)'.
 $required = @(
-    'secret-scan'                                     # ci.yml, Stage 0: TruffleHog and Gitleaks over the history
+    'secret-scan',                                   # ci.yml, Stage 0: TruffleHog and Gitleaks over the history
+    'python-test'                                     # ci.yml, Stage 1: the offline tests (fake model, no key)
 )
 $actionsAppId = 15368                                 # GitHub Actions' app ID: only a check from Actions counts
 

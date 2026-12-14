@@ -1,6 +1,6 @@
 name: CI
 
-# Stage 0: one job, secret-scan. Later stages add their jobs here; job names are what the branch rules call
+# Stage 0: secret-scan. Stage 1: python-test. Later stages add their jobs here; job names are what the branch rules call
 # "required status checks" (scripts/set-required-checks.ps1), so a job is never renamed.
 # Runs on every pull request and on pushes to develop and main.
 on:
@@ -26,3 +26,16 @@ jobs:
       # so unlike eai-aws-poc it needs no GITLEAKS_PROJECT_REGEX secret.
       - name: Gitleaks scan of the full history
         run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 detect --source /repo --redact -v
+
+  python-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"            # the learner's laptop runs 3.14.7
+          cache: pip                        # reuses downloaded packages between runs
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      # The offline tests only: a fake model stands in for Groq and Gemini, so CI needs no API key and costs nothing.
+      - run: python -m pytest -q

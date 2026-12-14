@@ -1,0 +1,137 @@
+"""Turn a fault report into a validated WorkOrderRequest.
+
+Flow per provider (primary first):
+  call -> (retry on 429 / 5xx / timeout) -> parse JSON -> validate
+  -> if invalid, ONE repair call quoting the error -> validate again
+If a provider is exhausted, move to the next. If all fail, raise.
+"""
+import json
+import random
+import time
+import uuid
+
+import openai
+from pydantic import ValidationError
+
+from .config import Provider
+from .schema import RESPONSE_SCHEMA, WorkOrderRequest
+from .usage import log_call
+
+SYSTEM_PROMPT = (
+    "You read fault reports written by field technicians at a water utility "
+    "and turn each one into a work-order request. Answer with JSON only, "
+    "matching the schema. Rules: asset_id is the asset tag in the report, in "
+    "capitals (for example P-104). priority: 1 = safety risk or service "
+    "loss now, 2 = likely to fail within days, 3 = needs attention this "
+    "month, 4 = routine. summary: one plain sentence, at most 160 characters. "
+    "Use failure_code OTHER if no code fits."
+)
+
+MAX_ATTEMPTS = 3        # per provider, for transient errors
+BASE_DELAY_S = 1.0      # back-off: 1 s, 2 s, 4 s ... plus jitter
+TIMEOUT_S = 30.0        # never wait for ever on a remote call
+
+
+class ExtractionFailed(Exception):
+    """Raised when no provider produced a valid answer."""
+
+
+def make_client(p: Provider) -> openai.OpenAI:
+    # max_retries=0: the SDK's own retries are switched off so that the
+    # retry policy below is the only one, visible and logged.
+    return openai.OpenAI(api_key=p.api_key, base_url=p.base_url,
+                         timeout=TIMEOUT_S, max_retries=0)
+
+
+def _is_transient(err: Exception) -> bool:
+    """Worth retrying: rate limit, server error, timeout, network."""
+    if isinstance(err, (openai.RateLimitError, openai.APITimeoutError,
+                        openai.APIConnectionError)):
+        return True
+    return isinstance(err, openai.APIStatusError) and err.status_code >= 500
+
+
+def _retry_after_s(err: Exception) -> float | None:
+    """Honour the provider's retry-after header on a 429, if present."""
+    resp = getattr(err, "response", None)
+    value = resp.headers.get("retry-after") if resp is not None else None
+    try:
+        return float(value) if value else None
+    except ValueError:
+        return None
+
+
+def _call(client, p: Provider, messages: list, run_id: str, sleep) -> str:
+    """One logical call with retries. Returns the raw text of the answer."""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        started = time.perf_counter()
+        try:
+            resp = client.chat.completions.create(
+                model=p.model,
+                messages=messages,
+                temperature=0,  # as repeatable as the model allows
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {"name": "work_order_request",
+                                    "strict": True,
+                                    "schema": RESPONSE_SCHEMA},
+                },
+            )
+        except Exception as err:  # noqa: BLE001 - classified below
+            transient = _is_transient(err)
+            log_call({"run": run_id, "provider": p.name, "model": p.model,
+                      "attempt": attempt, "outcome": "error",
+                      "error": type(err).__name__, "transient": transient,
+                      "ms": round((time.perf_counter() - started) * 1000)})
+            if not transient or attempt == MAX_ATTEMPTS:
+                raise
+            delay = _retry_after_s(err) or BASE_DELAY_S * 2 ** (attempt - 1)
+            sleep(delay + random.uniform(0, 0.5))  # jitter avoids stampedes
+            continue
+
+        usage = resp.usage
+        tin = usage.prompt_tokens if usage else 0
+        tout = usage.completion_tokens if usage else 0
+        log_call({"run": run_id, "provider": p.name, "model": p.model,
+                  "attempt": attempt, "outcome": "ok",
+                  "ms": round((time.perf_counter() - started) * 1000),
+                  "tokens_in": tin, "tokens_out": tout,
+                  "usd_notional": round(tin / 1e6 * p.usd_per_m_input
+                                        + tout / 1e6 * p.usd_per_m_output, 6)})
+        return resp.choices[0].message.content or ""
+    raise AssertionError("unreachable")
+
+
+def _parse(text: str) -> WorkOrderRequest:
+    return WorkOrderRequest.model_validate(json.loads(text))
+
+
+def extract(report: str, providers: list[Provider],
+            client_factory=make_client, sleep=time.sleep) -> WorkOrderRequest:
+    """Main entry point. client_factory and sleep are swappable for tests."""
+    run_id = uuid.uuid4().hex[:8]  # ties all log lines of one request together
+    failures = []
+    for p in providers:
+        client = client_factory(p)
+        messages = [{"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": report}]
+        try:
+            text = _call(client, p, messages, run_id, sleep)
+            try:
+                return _parse(text)
+            except (json.JSONDecodeError, ValidationError) as bad:
+                # One repair attempt: show the model its answer and the error.
+                messages += [
+                    {"role": "assistant", "content": text},
+                    {"role": "user", "content":
+                        f"That answer broke the contract: {bad}. "
+                        "Reply again with corrected JSON only."},
+                ]
+                log_call({"run": run_id, "provider": p.name,
+                          "outcome": "invalid", "detail": str(bad)[:300]})
+                return _parse(_call(client, p, messages, run_id, sleep))
+        except (openai.OpenAIError, json.JSONDecodeError,
+                ValidationError) as err:
+            failures.append(f"{p.name}: {type(err).__name__}")
+            continue  # fall back to the next provider
+    raise ExtractionFailed("; ".join(failures) or "no provider configured")
