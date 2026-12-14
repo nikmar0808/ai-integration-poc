@@ -9,3 +9,7 @@ venv/
 .env
 # Usage logs can hold report text
 logs/
+# The embedding model, downloaded on first use (Stage 2)
+.models/
+# DeepEval writes its settings and cache here when run from the repository folder (Stage 2)
+.deepeval/

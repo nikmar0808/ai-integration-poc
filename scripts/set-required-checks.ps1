@@ -34,7 +34,8 @@ $rulesetNames = @('develop-protection', 'main-protection')
 # name: line with the matrix value filled in, for example 'image-scan (eai-java-gateway)'.
 $required = @(
     'secret-scan',                                   # ci.yml, Stage 0: TruffleHog and Gitleaks over the history
-    'python-test'                                     # ci.yml, Stage 1: the offline tests (fake model, no key)
+    'python-test',                                   # ci.yml, Stage 1: the offline tests (fake model, no key)
+    'rag-eval'                                        # ci.yml, Stage 2: the retrieval gate (pgvector, golden set)
 )
 $actionsAppId = 15368                                 # GitHub Actions' app ID: only a check from Actions counts
 
