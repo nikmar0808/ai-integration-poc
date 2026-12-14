@@ -8,6 +8,7 @@ from .extract import ExtractionFailed, extract
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # model text on a Windows console
     ap = argparse.ArgumentParser(description="Fault report -> work order")
     ap.add_argument("report", nargs="?", help="report text")
     ap.add_argument("--file", help="read the report from a text file")

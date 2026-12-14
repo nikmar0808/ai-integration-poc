@@ -1,5 +1,8 @@
 """Turn a fault report into a validated WorkOrderRequest.
 
+Stage 2 split the generic part out as ask(): any prompt, any JSON schema, any parser. extract() and
+poc.rag.answer both use it, so retries, repair, fallback and the usage log are written once.
+
 Flow per provider (primary first):
   call -> (retry on 429 / 5xx / timeout) -> parse JSON -> validate
   -> if invalid, ONE repair call quoting the error -> validate again
@@ -11,7 +14,6 @@ import time
 import uuid
 
 import openai
-from pydantic import ValidationError
 
 from .config import Provider
 from .schema import RESPONSE_SCHEMA, WorkOrderRequest
@@ -61,7 +63,8 @@ def _retry_after_s(err: Exception) -> float | None:
         return None
 
 
-def _call(client, p: Provider, messages: list, run_id: str, sleep) -> str:
+def _call(client, p: Provider, messages: list, run_id: str, sleep,
+          schema_name: str, schema: dict) -> str:
     """One logical call with retries. Returns the raw text of the answer."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         started = time.perf_counter()
@@ -72,9 +75,9 @@ def _call(client, p: Provider, messages: list, run_id: str, sleep) -> str:
                 temperature=0,  # as repeatable as the model allows
                 response_format={
                     "type": "json_schema",
-                    "json_schema": {"name": "work_order_request",
+                    "json_schema": {"name": schema_name,
                                     "strict": True,
-                                    "schema": RESPONSE_SCHEMA},
+                                    "schema": schema},
                 },
             )
         except Exception as err:  # noqa: BLE001 - classified below
@@ -106,22 +109,25 @@ def _parse(text: str) -> WorkOrderRequest:
     return WorkOrderRequest.model_validate(json.loads(text))
 
 
-def extract(report: str, providers: list[Provider],
-            client_factory=make_client, sleep=time.sleep) -> WorkOrderRequest:
-    """Main entry point. client_factory and sleep are swappable for tests."""
+def ask(messages: list, providers: list[Provider], schema_name: str, schema: dict,
+        parse, client_factory=make_client, sleep=time.sleep):
+    """Send messages to each provider in turn until parse() accepts an answer.
+
+    parse(text) must return the result or raise ValueError (json.JSONDecodeError and Pydantic's
+    ValidationError are both ValueErrors); its message is shown to the model in the repair call.
+    """
     run_id = uuid.uuid4().hex[:8]  # ties all log lines of one request together
     failures = []
     for p in providers:
         client = client_factory(p)
-        messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": report}]
+        msgs = list(messages)      # a fresh copy per provider: a repair turn must not leak to the next one
         try:
-            text = _call(client, p, messages, run_id, sleep)
+            text = _call(client, p, msgs, run_id, sleep, schema_name, schema)
             try:
-                return _parse(text)
-            except (json.JSONDecodeError, ValidationError) as bad:
+                return parse(text)
+            except ValueError as bad:
                 # One repair attempt: show the model its answer and the error.
-                messages += [
+                msgs += [
                     {"role": "assistant", "content": text},
                     {"role": "user", "content":
                         f"That answer broke the contract: {bad}. "
@@ -129,9 +135,17 @@ def extract(report: str, providers: list[Provider],
                 ]
                 log_call({"run": run_id, "provider": p.name,
                           "outcome": "invalid", "detail": str(bad)[:300]})
-                return _parse(_call(client, p, messages, run_id, sleep))
-        except (openai.OpenAIError, json.JSONDecodeError,
-                ValidationError) as err:
+                return parse(_call(client, p, msgs, run_id, sleep, schema_name, schema))
+        except (openai.OpenAIError, ValueError) as err:
             failures.append(f"{p.name}: {type(err).__name__}")
             continue  # fall back to the next provider
     raise ExtractionFailed("; ".join(failures) or "no provider configured")
+
+
+def extract(report: str, providers: list[Provider],
+            client_factory=make_client, sleep=time.sleep) -> WorkOrderRequest:
+    """Stage 1's entry point: a fault report in, a validated work-order request out."""
+    messages = [{"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": report}]
+    return ask(messages, providers, "work_order_request", RESPONSE_SCHEMA, _parse,
+               client_factory, sleep)
