@@ -40,9 +40,3 @@ order. A pump may be restarted once without inspection only if the trip was caus
 seal or vibration alarm is present. A second trip within 24 hours, or any trip with a bearing temperature or vibration
 alarm, needs an inspection before restart. Record the restart time and the first 15 minutes of readings.
 
-## Lubrication schedule
-
-Drive-side and non-drive-side bearings are greased every 2000 running hours with 15 g of lithium-complex grease per
-bearing. Over-greasing is a frequent cause of overheating: add grease slowly with the pump running and stop when the
-bearing temperature starts to rise. Old grease is purged through the relief plug. Record the quantity and the grease
-batch in the work order.
