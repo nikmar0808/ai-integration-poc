@@ -100,7 +100,7 @@ def build_server(api: ApiClient, verifier: JwtVerifier | None = None, audit: Aud
         """Request a new work order. It is created as WAPPR (waiting for approval); a supervisor approves it
         outside this tool set. Priority 1 = urgent ... 4 = routine."""
         args = {"asset_id": asset_id, "failure_code": failure_code, "priority": priority, "summary": summary}
-        who = caller("request_work_order", args, need="workorders.write")
+        who = caller("request_work_order", args)
         wo = await run("request_work_order", args, who, api.create_work_order(args, who))
         return {"work_order": wo, "_note": "Created as WAPPR. Only a supervisor can approve it; "
                                            "this server has no way to approve."}
