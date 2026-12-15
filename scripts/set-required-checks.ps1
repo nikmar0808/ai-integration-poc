@@ -35,7 +35,8 @@ $rulesetNames = @('develop-protection', 'main-protection')
 $required = @(
     'secret-scan',                                   # ci.yml, Stage 0: TruffleHog and Gitleaks over the history
     'python-test',                                   # ci.yml, Stage 1: the offline tests (fake model, no key)
-    'rag-eval'                                        # ci.yml, Stage 2: the retrieval gate (pgvector, golden set)
+    'rag-eval',                                       # ci.yml, Stage 2: the retrieval gate (pgvector, golden set)
+    'mcp-keycloak'                                    # ci.yml, Stage 3: the MCP server's rules with real Keycloak tokens
 )
 $actionsAppId = 15368                                 # GitHub Actions' app ID: only a check from Actions counts
 
