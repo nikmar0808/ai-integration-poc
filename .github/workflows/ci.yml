@@ -1,6 +1,7 @@
 name: CI
 
-# Stage 0: secret-scan. Stage 1: python-test. Stage 2: rag-eval (required) and answer-eval (advisory). Later stages add their jobs here; job names are what the branch rules call
+# Stage 0: secret-scan. Stage 1: python-test. Stage 2: rag-eval (required) and answer-eval (advisory).
+# Stage 3: mcp-keycloak (required). Later stages add their jobs here; job names are what the branch rules call
 # "required status checks" (scripts/set-required-checks.ps1), so a job is never renamed.
 # Runs on every pull request and on pushes to develop and main.
 on:
@@ -38,8 +39,9 @@ jobs:
           cache-dependency-path: requirements.txt
       - run: pip install -r requirements.txt
       # The offline tests only: a fake model stands in for Groq and Gemini, so CI needs no API key and costs nothing.
-      # Tests marked rag need a database and run in rag-eval below.
-      - run: python -m pytest -q -m "not rag"
+      # Tests marked rag need a database and run in rag-eval below; tests marked keycloak run in mcp-keycloak.
+      # The MCP server's offline tests (test tokens signed by a throw-away key) run here.
+      - run: python -m pytest -q -m "not rag and not keycloak"
 
   # THE EVALUATION GATE. PostgreSQL with pgvector runs as a service container next to the job;
   # the embedding model runs on the runner's CPU. No API key: the score is deterministic.
@@ -62,6 +64,42 @@ jobs:
           cache-dependency-path: requirements.txt
       - run: pip install -r requirements.txt
       - run: python -m pytest -q -m rag -s     # -s prints the scores into the log
+
+  # The MCP server's rules with REAL Keycloak tokens. Keycloak is started by a step, not as a service container,
+  # because it needs command arguments (start-dev --import-realm) and the realm file from the checkout.
+  mcp-keycloak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      # A new random client secret on every run: the realm file holds only ${POC7_CLIENT_SECRET}.
+      - name: Make a throw-away client secret
+        run: |
+          s="ci-$(openssl rand -hex 16)"
+          echo "::add-mask::$s"
+          echo "POC7_CLIENT_SECRET=$s" >> "$GITHUB_ENV"
+      - name: Start Keycloak 26.6.2 with the northvale realm on 127.0.0.1:8181
+        run: |
+          docker run -d --name keycloak -p 127.0.0.1:8181:8080 \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD="$POC7_CLIENT_SECRET" \
+            -e KC_HOSTNAME=http://localhost:8181 -e POC7_CLIENT_SECRET \
+            -v "$PWD/keycloak/northvale-realm.json:/opt/keycloak/data/import/northvale-realm.json:ro" \
+            quay.io/keycloak/keycloak:26.6.2 start-dev --import-realm
+      - run: pip install -r requirements.txt
+      - name: Wait until the realm answers (up to 3 minutes)
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8181/realms/northvale/.well-known/openid-configuration > /dev/null; then
+              echo "ready after about $((i * 3)) s"; exit 0
+            fi
+            sleep 3
+          done
+          docker logs keycloak | tail -40; exit 1
+      - run: python -m pytest -q -m keycloak
 
   # ADVISORY: answers judged by a model (DeepEval, Gemini as judge). Uses the repository's secrets,
   # which pull requests from Dependabot do not receive, so it is skipped for them. Never required.
