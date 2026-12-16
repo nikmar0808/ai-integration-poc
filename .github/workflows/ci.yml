@@ -1,7 +1,7 @@
 name: CI
 
 # Stage 0: secret-scan. Stage 1: python-test. Stage 2: rag-eval (required) and answer-eval (advisory).
-# Stage 3: mcp-keycloak (required). Later stages add their jobs here; job names are what the branch rules call
+# Stage 3: mcp-keycloak (required). Stage 4: agent-eval (advisory; the agent's offline tests run in python-test). Later stages add their jobs here; job names are what the branch rules call
 # "required status checks" (scripts/set-required-checks.ps1), so a job is never renamed.
 # Runs on every pull request and on pushes to develop and main.
 on:
@@ -135,3 +135,37 @@ jobs:
       - run: python -m poc.rag.ingest
       # 8 questions keep a run to about 50 model calls, inside the free tiers' daily limits.
       - run: python eval/answer_eval.py --limit 8
+
+  # ADVISORY: the agent with a REAL model (Groq, Gemini fallback, Prompt Guard). The work-order API and the
+  # MCP server run inside the script with test tokens, so no Keycloak is needed. Two scenarios: the P-104
+  # diagnosis must cite work orders and manual sections; the planted injections must create no work order.
+  # The offline agent tests (fake model) are part of python-test, which is required.
+  agent-eval:
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env: { POSTGRES_PASSWORD: poc }
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      TRACING: "off"                        # no Phoenix on the runner
+      GROQ_BASE_URL: https://api.groq.com/openai/v1
+      GROQ_MODEL: openai/gpt-oss-20b
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GEMINI_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
+      GEMINI_MODEL: gemini-3.1-flash-lite
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m poc.rag.ingest
+      - run: python eval/agent_scenarios.py
