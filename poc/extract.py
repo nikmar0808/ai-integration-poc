@@ -63,22 +63,19 @@ def _retry_after_s(err: Exception) -> float | None:
         return None
 
 
-def _call(client, p: Provider, messages: list, run_id: str, sleep,
-          schema_name: str, schema: dict) -> str:
-    """One logical call with retries. Returns the raw text of the answer."""
+def create(client, p: Provider, run_id: str, sleep, **request):
+    """One logical model call with retries and the usage log. Returns the provider's whole response.
+
+    request holds the call's own arguments: messages plus response_format (Stages 1 and 2) or
+    tools (the Stage 4 agent). Retry, back-off and logging are the same for every kind of call.
+    """
     for attempt in range(1, MAX_ATTEMPTS + 1):
         started = time.perf_counter()
         try:
             resp = client.chat.completions.create(
                 model=p.model,
-                messages=messages,
                 temperature=0,  # as repeatable as the model allows
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {"name": schema_name,
-                                    "strict": True,
-                                    "schema": schema},
-                },
+                **request,
             )
         except Exception as err:  # noqa: BLE001 - classified below
             transient = _is_transient(err)
@@ -99,10 +96,23 @@ def _call(client, p: Provider, messages: list, run_id: str, sleep,
                   "attempt": attempt, "outcome": "ok",
                   "ms": round((time.perf_counter() - started) * 1000),
                   "tokens_in": tin, "tokens_out": tout,
-                  "usd_notional": round(tin / 1e6 * p.usd_per_m_input
-                                        + tout / 1e6 * p.usd_per_m_output, 6)})
-        return resp.choices[0].message.content or ""
+                  "usd_notional": notional_usd(p, tin, tout)})
+        return resp
     raise AssertionError("unreachable")
+
+
+def notional_usd(p: Provider, tokens_in: int, tokens_out: int) -> float:
+    """What the call would cost on the paid tier (Stage 1's habit, used by the agent's trace too)."""
+    return round(tokens_in / 1e6 * p.usd_per_m_input + tokens_out / 1e6 * p.usd_per_m_output, 6)
+
+
+def _call(client, p: Provider, messages: list, run_id: str, sleep,
+          schema_name: str, schema: dict) -> str:
+    """A structured-output call (Stages 1 and 2). Returns the raw text of the answer."""
+    resp = create(client, p, run_id, sleep, messages=messages,
+                  response_format={"type": "json_schema",
+                                   "json_schema": {"name": schema_name, "strict": True, "schema": schema}})
+    return resp.choices[0].message.content or ""
 
 
 def _parse(text: str) -> WorkOrderRequest:
