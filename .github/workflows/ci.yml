@@ -20,7 +20,7 @@ jobs:
         with: { fetch-depth: 0 }            # the whole history, so old commits are scanned too
       # TruffleHog: "verified" (provably live) and "unknown" (could not be checked) findings both fail the job.
       # version pins the image the action runs; keep it equal to the action's tag.
-      - uses: trufflesecurity/trufflehog@v3.100.1
+      - uses: trufflesecurity/trufflehog@v3.100.2
         with: { version: "3.100.1", extra_args: "--results=verified,unknown" }
       # Gitleaks with its default rules (API keys of Groq, Google and others among them) over the full history.
       # --redact keeps any finding out of this public log. This repository has no retired literals of its own,
